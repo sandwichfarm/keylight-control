@@ -7,6 +7,7 @@ A modern, standalone Linux alternative to Elgato's Control Center for Controllin
 ## Features
 
 - 🔍 **Automatic device discovery** via mDNS/Bonjour
+- ➕ **Add lights by IP** when they are on another network, such as an IoT VLAN
 - 🎨 **Modern dark theme UI** styled to match professional control software
 - 💡 **Real-time brightness control** (1-100% - prevents accidental off)
 - 🌡️ **Color temperature control** (2900K-7000K)
@@ -415,9 +416,11 @@ python3.8 keylight_controller.py
 ```
 
 ### Device Not Found
-- Ensure devices are on the same network
-- Check firewall settings for mDNS (port 5353)
 - Verify devices are powered on
+- After a factory reset, set up the light's Wi-Fi again in the Elgato app
+- Automatic discovery (mDNS, UDP port 5353) only finds lights on the same network. For a light on another network, such as an IoT VLAN, click **+** and enter its IP address. A DHCP reservation keeps that address from changing
+- Your router must let this computer reach the light on TCP port 9123. Test it with `curl http://<light-ip>:9123/elgato/accessory-info`
+- If the light can't be reached, run `ip route get <light-ip>`. If the answer names a `br-…` or `docker0` device, a Docker network is using the same address range as your lights
 
 ## Dependencies
 

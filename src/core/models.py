@@ -11,4 +11,5 @@ class KeyLight:
     on: bool = False
     brightness: int = 50
     temperature: int = 200  # 143-344 (Elgato units, ~7000K-2900K)
-
+    discovered: bool = True  # seen via mDNS
+    manual: bool = False  # added by IP address and saved

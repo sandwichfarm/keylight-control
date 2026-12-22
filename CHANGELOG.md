@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Add lights by IP address, for lights on networks that mDNS discovery can't reach
+- Message in place of the blank window when no lights are found
+
+### Fixed
+- Lights that return on a new IP address (factory reset, new DHCP lease) are followed without a restart
+- Finding a light no longer sends it the app's default state before its real state has been read
+
 ## [1.0.0] - 2025-09-14
 
 ### Added

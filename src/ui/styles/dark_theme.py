@@ -123,6 +123,32 @@ def get_style() -> str:
         margin-left: -2px;
     }
 
+    QLabel#deviceAddress {
+        color: #a8a8a8;
+        font-size: 12px;
+    }
+
+    QLabel#offlineLabel {
+        color: #ffb27d;
+        font-size: 13px;
+    }
+
+    QLabel#emptyTitle {
+        color: #ffffff;
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    QLabel#emptyBody {
+        color: #bdbdbd;
+        font-size: 13px;
+    }
+
+    QLabel#emptyHint {
+        color: #a8a8a8;
+        font-size: 12px;
+    }
+
     QLabel#lockIcon {
         color: #ff6b35;
         font-size: 14px;

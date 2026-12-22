@@ -190,9 +190,16 @@ class MasterDeviceWidget(QFrame):
             return
         first_device = self.controller.keylights[0]
         self.power_button.setChecked(first_device.on)
-        self.brightness_slider.setValue(first_device.brightness)
+        # Mirror the device only. Letting these signals through would send the
+        # app's defaults to the light before its real state has been read.
+        for slider, value in (
+            (self.brightness_slider, first_device.brightness),
+            (self.temp_slider, first_device.temperature),
+        ):
+            old = slider.blockSignals(True)
+            slider.setValue(value)
+            slider.blockSignals(old)
         self.brightness_label.setText(f"{first_device.brightness}%")
-        self.temp_slider.setValue(first_device.temperature)
         self.temp_label.setText(f"{self.to_kelvin(first_device.temperature)}K")
         self.update_power_button_style()
 
