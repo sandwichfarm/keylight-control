@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Lights that return on a new IP address (factory reset, new DHCP lease) are followed without a restart
-- Finding a light no longer sends it the app's default state before its real state has been read
+- Finding or refreshing a light only reads it. It could be sent the app's defaults, and with sync on it could change the other lights
 
 ## [1.0.0] - 2025-09-14
 

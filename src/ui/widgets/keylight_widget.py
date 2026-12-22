@@ -322,8 +322,17 @@ class KeyLightWidget(QFrame):
                 self.keylight.temperature = light_data.get("temperature", self.keylight.temperature)
 
                 self.power_button.setChecked(self.keylight.on)
-                self.brightness_slider.setValue(max(1, self.keylight.brightness))
-                self.temp_slider.setValue(self.keylight.temperature)
+                # Display only: with signals on, reading a light would write the
+                # state straight back, and to the other lights when sync is on.
+                for slider, value in (
+                    (self.brightness_slider, max(1, self.keylight.brightness)),
+                    (self.temp_slider, self.keylight.temperature),
+                ):
+                    old = slider.blockSignals(True)
+                    slider.setValue(value)
+                    slider.blockSignals(old)
+                self.brightness_label.setText(f"{self.keylight.brightness}%")
+                self.temp_label.setText(f"{self.to_kelvin(self.keylight.temperature)}K")
                 self.update_power_button_style()
                 self.power_state_changed.emit()
         except Exception:

@@ -177,9 +177,22 @@ class WindowTests(unittest.IsolatedAsyncioTestCase):
         self.found("Left", "192.0.2.2", "IP_192_0_2_2")
         self.assertEqual(self.shown(), [("A", "192.0.2.2")])
 
-    def test_adding_a_light_sends_nothing_to_it(self):
+    async def test_reading_lights_writes_nothing_even_with_sync_on(self):
+        self.window.brightness_sync_enabled = True
+        brightness = {"192.0.2.1": 20, "192.0.2.2": 80}
+
+        async def fetch(light):
+            return {"lights": [{"on": 1, "brightness": brightness[light.ip], "temperature": 344}]}
+
+        self.window.service.fetch_light_state = fetch
         self.found("Left", "192.0.2.1", "A")
-        self.assertIsNone(self.window.keylight_widgets[0].pending_update)
+        self.found("Right", "192.0.2.2", "B")
+        for widget in self.window.keylight_widgets:
+            self.assertIsNone(widget.pending_update)  # added, state not read yet
+            await widget._update_from_device_async()
+        self.assertEqual([w.brightness_label.text() for w in self.window.keylight_widgets], ["20%", "80%"])
+        self.assertEqual([w.pending_update for w in self.window.keylight_widgets], [None, None])
+        self.assertEqual(self.window.pending_sync_updates, {})
 
     def test_empty_state(self):
         self.assertFalse(self.window.empty_state.isHidden())
