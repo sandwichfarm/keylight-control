@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QWidget,
 )
 from PySide6.QtGui import QAction, QCursor
 
@@ -30,10 +31,12 @@ class KeyLightWidget(QFrame):
     """Widget for controlling a single Key Light."""
 
     power_state_changed = Signal()
+    retry_requested = Signal()
 
     def __init__(self, keylight: KeyLight, parent=None):
         super().__init__(parent)
         self.keylight = keylight
+        self._online = True
         self.is_locked = False  # Lock state for sync protection
         self.pending_update = None
         self.last_update_time = 0.0
@@ -94,6 +97,12 @@ class KeyLightWidget(QFrame):
 
         self.name_label = QLabel(self.keylight.name)
         self.name_label.setObjectName("deviceName")
+        self.address_label = QLabel()
+        self.address_label.setObjectName("deviceAddress")
+        name_layout = QVBoxLayout()
+        name_layout.setSpacing(0)
+        name_layout.addWidget(self.name_label)
+        name_layout.addWidget(self.address_label)
 
         self.menu_button = QPushButton("⋮")
         self.menu_button.setObjectName("menuButton")
@@ -102,11 +111,36 @@ class KeyLightWidget(QFrame):
 
         header_layout.addWidget(self.power_button)
         header_layout.addWidget(self.lock_icon, 0)
-        header_layout.addWidget(self.name_label)
+        header_layout.addLayout(name_layout)
         header_layout.addStretch()
         header_layout.addWidget(self.menu_button)
 
         layout.addLayout(header_layout)
+
+        # Shown instead of the sliders while a light added by IP is unreachable
+        self.offline_row = QWidget()
+        offline_layout = QHBoxLayout(self.offline_row)
+        offline_layout.setContentsMargins(0, 0, 0, 0)
+        offline_label = QLabel("Not responding. Trying again every 30 seconds.")
+        offline_label.setObjectName("offlineLabel")
+        offline_label.setWordWrap(True)
+        self.retry_button = QPushButton("Try now")
+        self.retry_button.setStyleSheet(
+            "QPushButton { background-color: #3a3a3a; border: 1px solid #666666;"
+            " border-radius: 4px; color: #ffffff; padding: 6px 12px; }"
+            "QPushButton:hover { background-color: #4a4a4a; }"
+        )
+        self.retry_button.clicked.connect(lambda: self.retry_requested.emit())
+        offline_layout.addWidget(offline_label, 1)
+        offline_layout.addWidget(self.retry_button)
+        self.offline_row.setVisible(False)
+        layout.addWidget(self.offline_row)
+
+        self.controls = QWidget()
+        controls_layout = QVBoxLayout(self.controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(12)
+        layout.addWidget(self.controls)
 
         # Brightness
         brightness_layout = QHBoxLayout()
@@ -127,7 +161,7 @@ class KeyLightWidget(QFrame):
         brightness_layout.addWidget(brightness_icon)
         brightness_layout.addWidget(self.brightness_slider)
         brightness_layout.addWidget(self.brightness_label)
-        layout.addLayout(brightness_layout)
+        controls_layout.addLayout(brightness_layout)
 
         # Temperature
         temp_layout = QHBoxLayout()
@@ -148,9 +182,29 @@ class KeyLightWidget(QFrame):
         temp_layout.addWidget(temp_icon)
         temp_layout.addWidget(self.temp_slider)
         temp_layout.addWidget(self.temp_label)
-        layout.addLayout(temp_layout)
+        controls_layout.addLayout(temp_layout)
 
         self.setStyleSheet("")
+        self.update_address()
+
+    # ----- Address and reachability -----
+    def update_address(self) -> None:
+        self.address_label.setText(f"Added by IP · {self.keylight.ip}")
+        self.address_label.setVisible(self.keylight.manual)
+
+    @property
+    def online(self) -> bool:
+        return self._online
+
+    def set_online(self, online: bool) -> None:
+        if online == self._online:
+            return
+        self._online = online
+        self.offline_row.setVisible(not online)
+        self.controls.setVisible(online)
+        self.power_button.setEnabled(online)
+        if online:
+            self.update_from_device()
 
     # ----- Actions -----
     def toggle_power(self) -> None:
@@ -268,8 +322,17 @@ class KeyLightWidget(QFrame):
                 self.keylight.temperature = light_data.get("temperature", self.keylight.temperature)
 
                 self.power_button.setChecked(self.keylight.on)
-                self.brightness_slider.setValue(max(1, self.keylight.brightness))
-                self.temp_slider.setValue(self.keylight.temperature)
+                # Display only: with signals on, reading a light would write the
+                # state straight back, and to the other lights when sync is on.
+                for slider, value in (
+                    (self.brightness_slider, max(1, self.keylight.brightness)),
+                    (self.temp_slider, self.keylight.temperature),
+                ):
+                    old = slider.blockSignals(True)
+                    slider.setValue(value)
+                    slider.blockSignals(old)
+                self.brightness_label.setText(f"{self.keylight.brightness}%")
+                self.temp_label.setText(f"{self.to_kelvin(self.keylight.temperature)}K")
                 self.update_power_button_style()
                 self.power_state_changed.emit()
         except Exception:
@@ -306,6 +369,15 @@ class KeyLightWidget(QFrame):
         lock_action = QAction(lock_text, self)
         lock_action.triggered.connect(self.toggle_lock)
         menu.addAction(lock_action)
+
+        if self.keylight.manual:
+            menu.addSeparator()
+            change_ip_action = QAction("Change IP Address", self)
+            change_ip_action.triggered.connect(lambda: controller.change_light_address(self))
+            menu.addAction(change_ip_action)
+            remove_action = QAction("Remove Light", self)
+            remove_action.triggered.connect(lambda: controller.remove_manual_light(self))
+            menu.addAction(remove_action)
 
         if len(controller.keylights) > 1:
             menu.addSeparator()

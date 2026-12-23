@@ -25,13 +25,15 @@ from utils.system_tray import create_tray_icon
 from config import DeviceConfig
 from core.models import KeyLight
 from core.discovery import KeyLightDiscovery
-from core.service import KeyLightService
+from core.service import KeyLightService, ProbeError
 from core.preferences import PreferencesService
 from core.api import KeyLightAPI
 from core.api_unix import UnixSocketTransport
 from core.api_http import HttpTransport
 from ui.widgets.master_widget import MasterDeviceWidget
 from ui.widgets.keylight_widget import KeyLightWidget
+from ui.widgets.add_light_dialog import AddLightDialog
+from ui.widgets.empty_state import EmptyState
 from ui.preferences.settings_dialog import SettingsDialog
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,15 @@ class KeyLightController(QMainWindow):
         self._api_unix: UnixSocketTransport | None = None
         self._api_http: HttpTransport | None = None
         self._start_api_transports()
+
+        # Lights added by IP. Deferred: widgets need the asyncio loop running.
+        self.manual_poll_timer = QTimer(self)
+        self.manual_poll_timer.setInterval(30000)
+        self.manual_poll_timer.timeout.connect(self.poll_manual_lights)
+        self.manual_poll_timer.start()
+        QTimer.singleShot(0, self.load_manual_lights)
+
+        self.update_empty_state()
 
     def setup_ui(self):
         """Setup the main UI"""
@@ -120,6 +131,10 @@ class KeyLightController(QMainWindow):
         master_device_visible = self.device_config.get_app_setting("master_device_visible", False)
         self.master_device_widget.setVisible(master_device_visible)
         self.devices_layout.addWidget(self.master_device_widget)
+
+        self.empty_state = EmptyState()
+        self.empty_state.add_requested.connect(self.open_add_light_dialog)
+        self.devices_layout.addWidget(self.empty_state)
 
         self.update_master_device_toggle_appearance()
         self.update_device_controls_for_master_state(master_device_visible)
@@ -212,6 +227,14 @@ class KeyLightController(QMainWindow):
         master_layout.addWidget(self.sync_container)
         master_layout.addStretch()
 
+        self.add_light_button = QPushButton("+")
+        self.add_light_button.setObjectName("settingsButton")
+        self.add_light_button.setFixedSize(25, 25)
+        self.add_light_button.setToolTip("Add a light by IP")
+        self.add_light_button.setAccessibleName("Add a light by IP")
+        self.add_light_button.clicked.connect(self.open_add_light_dialog)
+        master_layout.addWidget(self.add_light_button)
+
         # Settings button (three dots) pinned to right
         self.settings_button = QPushButton("⋯")
         self.settings_button.setObjectName("settingsButton")
@@ -289,7 +312,7 @@ class KeyLightController(QMainWindow):
         self.master_device_widget.setVisible(new_visibility)
         self.update_device_controls_for_master_state(new_visibility)
         self.update_master_device_toggle_appearance()
-        self.adjust_window_size()
+        self.update_empty_state()
         self.device_config.set_app_setting("master_device_visible", new_visibility)
 
     def update_device_controls_for_master_state(self, master_visible):
@@ -690,6 +713,7 @@ class KeyLightController(QMainWindow):
             self.update_master_button_state()
         elif key == "features.enable_discovery":
             self._apply_enable_discovery()
+            self.update_empty_state()
         elif key.startswith("advanced.api_"):
             self._restart_api_transports()
 
@@ -798,6 +822,8 @@ class KeyLightController(QMainWindow):
                 except Exception:
                     dim = True
                 for w in self.keylight_widgets:
+                    if w.keylight.manual:
+                        continue  # not dependent on discovery
                     if hide:
                         w.setVisible(True)
                     if dim:
@@ -815,6 +841,8 @@ class KeyLightController(QMainWindow):
                 except Exception:
                     dim = True
                 for w in self.keylight_widgets:
+                    if w.keylight.manual:
+                        continue  # not dependent on discovery
                     if hide:
                         w.setVisible(False)
                     if dim:
@@ -866,18 +894,23 @@ class KeyLightController(QMainWindow):
         self.discovery.device_found.emit(device_info)
 
     def add_keylight(self, device_info):
-        for kl in self.keylights:
-            if kl.ip == device_info["ip"]:
-                return
+        manual = bool(device_info.get("manual", False))
+        known = self._find_known_widget(device_info)
+        if known:
+            self._update_known_light(known, device_info)
+            return
         keylight = KeyLight(
             name=device_info["name"],
             ip=device_info["ip"],
             port=device_info.get("port", 9123),
             mac_address=device_info.get("mac_address", ""),
+            discovered=not manual,
+            manual=manual,
         )
         self.keylights.append(keylight)
         widget = KeyLightWidget(keylight, self)
         widget.power_state_changed.connect(self.update_master_button_state)
+        widget.retry_requested.connect(lambda: asyncio.create_task(self._poll_manual_light(widget)))
         custom_label = self.device_config.get_label(keylight.mac_address, keylight.name)
         widget.name_label.setText(custom_label)
         self.keylight_widgets.append(widget)
@@ -887,7 +920,7 @@ class KeyLightController(QMainWindow):
             disc_enabled = bool(self.prefs.get("features.enable_discovery", True))
         except Exception:
             disc_enabled = True
-        if not disc_enabled:
+        if not disc_enabled and not manual:
             try:
                 hide = bool(self.prefs.get("features.hide_devices_when_discovery_disabled", False))
             except Exception:
@@ -906,8 +939,139 @@ class KeyLightController(QMainWindow):
                 self.master_device_widget.update_from_devices()
         if hasattr(self, "master_device_widget") and self.master_device_widget.isVisible():
             widget.setVisible(False)
-        self.adjust_window_size()
+        self.update_empty_state()
         self.update_master_button_state()
+
+    @staticmethod
+    def _has_real_id(mac_address: str) -> bool:
+        """False for the IP-based placeholder used when a light can't be asked."""
+        return bool(mac_address) and not mac_address.startswith("IP_")
+
+    def _find_known_widget(self, device_info):
+        """The widget already showing this physical light, if any.
+
+        Identity decides, not the address: after a reset a light can return on a
+        new IP, and its old IP can be handed to a different light.
+        """
+        mac = device_info.get("mac_address", "")
+        for widget in self.keylight_widgets:
+            kl = widget.keylight
+            if self._has_real_id(mac) and self._has_real_id(kl.mac_address):
+                if kl.mac_address == mac:
+                    return widget
+            elif kl.name == device_info["name"] or kl.ip == device_info["ip"]:
+                return widget
+        return None
+
+    def _update_known_light(self, widget, device_info):
+        kl = widget.keylight
+        mac = device_info.get("mac_address", "")
+        if self._has_real_id(mac) and kl.mac_address != mac:
+            kl.mac_address = mac
+            widget.name_label.setText(self.device_config.get_label(mac, kl.name))
+            widget.load_lock_state()
+        if device_info.get("manual"):
+            kl.manual = True
+        else:
+            kl.discovered = True
+        address = (device_info["ip"], device_info.get("port", 9123))
+        moved = address != (kl.ip, kl.port)
+        kl.ip, kl.port = address
+        if kl.manual:
+            self.device_config.save_manual_light(kl.mac_address, kl.name, kl.ip, kl.port)
+        widget.update_address()
+        if not widget.online:
+            widget.set_online(True)
+        elif moved:
+            widget.update_from_device()
+
+    # ---- Lights added by IP ----
+    def load_manual_lights(self):
+        for mac, saved in list(self.device_config.get_manual_lights().items()):
+            self.add_keylight({**saved, "mac_address": mac, "manual": True})
+        self.poll_manual_lights()
+
+    def poll_manual_lights(self):
+        for widget in self.keylight_widgets:
+            if widget.keylight.manual:
+                asyncio.create_task(self._poll_manual_light(widget))
+
+    async def _poll_manual_light(self, widget):
+        kl = widget.keylight
+        address = (kl.ip, kl.port)
+        try:
+            info = await self.service.probe(*address)
+            online = info.mac_address == kl.mac_address
+        except ProbeError:
+            online = False
+        # The light may have been removed or moved while we were waiting.
+        if widget in self.keylight_widgets and address == (kl.ip, kl.port):
+            widget.set_online(online)
+            self.adjust_window_size()
+
+    def open_add_light_dialog(self):
+        def validate(info):
+            if any(w.keylight.mac_address == info.mac_address for w in self.keylight_widgets):
+                return "This light is already in your list."
+            return None
+
+        dialog = AddLightDialog(self.service, self, validate=validate)
+        dialog.accepted.connect(lambda: self._save_manual_light(dialog.info))
+        self._open_light_dialog(dialog)
+
+    def change_light_address(self, widget):
+        def validate(info):
+            if info.mac_address != widget.keylight.mac_address:
+                return "That address belongs to a different light."
+            return None
+
+        dialog = AddLightDialog(self.service, self, ip=widget.keylight.ip, validate=validate)
+        dialog.accepted.connect(lambda: self._save_manual_light(dialog.info))
+        self._open_light_dialog(dialog)
+
+    def _open_light_dialog(self, dialog):
+        self._light_dialog = dialog
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
+
+    def _save_manual_light(self, info):
+        self.device_config.save_manual_light(info.mac_address, info.name, info.ip, info.port)
+        self.add_keylight(
+            {
+                "name": info.name,
+                "ip": info.ip,
+                "port": info.port,
+                "mac_address": info.mac_address,
+                "manual": True,
+            }
+        )
+
+    def remove_manual_light(self, widget):
+        keylight = widget.keylight
+        self.device_config.remove_manual_light(keylight.mac_address)
+        keylight.manual = False
+        if keylight.discovered:
+            # Still found automatically, so it stays in the list.
+            widget.update_address()
+            widget.set_online(True)
+            self.adjust_window_size()
+            return
+        index = self.keylight_widgets.index(widget)
+        del self.keylight_widgets[index]
+        del self.keylights[index]
+        self.pending_sync_updates.clear()
+        widget.update_timer.stop()
+        widget.hide()
+        self.devices_layout.removeWidget(widget)
+        widget.deleteLater()
+        self.master_device_widget.update_device_count()
+        self.update_empty_state()
+        self.update_master_button_state()
+
+    def update_empty_state(self):
+        self.empty_state.set_discovery_enabled(bool(self.prefs.get("features.enable_discovery", True)))
+        self.empty_state.setVisible(not self.keylights and self.master_device_widget.isHidden())
+        self.adjust_window_size()
 
     def adjust_window_size(self):
         master_panel_height = 60
@@ -918,7 +1082,7 @@ class KeyLightController(QMainWindow):
             master_device_height = 140
             needed_height = master_panel_height + master_device_height + margins + title_bar
         elif len(self.keylights) == 0:
-            needed_height = master_panel_height + title_bar + margins + 50
+            needed_height = 340
         else:
             num_lights = len(self.keylights)
             spacing_between = (num_lights - 1) * 8 if num_lights > 1 else 0

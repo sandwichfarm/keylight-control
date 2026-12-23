@@ -21,6 +21,8 @@ a = Analysis(
         'ui.main_window',
         'ui.widgets.jump_slider',
         'ui.widgets.rename_dialog',
+        'ui.widgets.add_light_dialog',
+        'ui.widgets.empty_state',
         'ui.widgets.master_widget',
         'ui.widgets.keylight_widget',
         'ui.styles.dark_theme',

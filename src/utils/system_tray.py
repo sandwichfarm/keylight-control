@@ -147,6 +147,8 @@ def create_tray_icon(window) -> QSystemTrayIcon:
             power.setChecked(light.on)
             brightness.setTitle(f"Brightness ({light.brightness}%)")
             temperature.setTitle(f"Color temperature ({round(1000000 / light.temperature)} K)")
+        for index, (sub, *_rest) in entries.items():
+            sub.menuAction().setVisible(index < len(window.keylights))
         count_on = sum(light.on for light in window.keylights)
         tray.setToolTip(f"Key Lights: {count_on} of {len(window.keylights)} on")
 

@@ -155,6 +155,23 @@ class DeviceConfig:
         
         return self._save_config()
     
+    def get_manual_lights(self) -> Dict[str, Dict]:
+        """Lights added by IP address, keyed by device identifier"""
+        return self.config_data.get('manual_lights', {})
+
+    def save_manual_light(self, mac_address: str, name: str, ip: str, port: int) -> bool:
+        """Remember a light that was added by IP address"""
+        self.config_data.setdefault('manual_lights', {})[mac_address] = {
+            'name': name, 'ip': ip, 'port': port
+        }
+        return self._save_config()
+
+    def remove_manual_light(self, mac_address: str) -> bool:
+        """Forget a light that was added by IP address"""
+        if self.config_data.get('manual_lights', {}).pop(mac_address, None) is None:
+            return True
+        return self._save_config()
+
     def get_app_setting(self, setting_name: str, default_value=None):
         """Get application-level setting"""
         app_settings = self.config_data.get('app_settings', {})

@@ -8,8 +8,10 @@ try:
 except ImportError:  # pragma: no cover - runtime dependency
     aiohttp = None  # type: ignore
 
-from zeroconf import ServiceBrowser, Zeroconf, ServiceStateChange
+from zeroconf import IPVersion, ServiceBrowser, Zeroconf, ServiceStateChange
 from PySide6.QtCore import QObject, Signal
+
+from .service import device_id
 
 
 class KeyLightDiscovery(QObject):
@@ -38,12 +40,15 @@ class KeyLightDiscovery(QObject):
 
     def _on_service_state_change(self, zeroconf, service_type, name, state_change):
         """Handle service discovery events."""
-        if state_change == ServiceStateChange.Added:
+        # A light that comes back with a new address (after a factory reset or a
+        # new DHCP lease) is reported as Updated, not Added.
+        if state_change in (ServiceStateChange.Added, ServiceStateChange.Updated):
             info = zeroconf.get_service_info(service_type, name)
-            if info and info.addresses:
+            addresses = info.addresses_by_version(IPVersion.V4Only) if info else []
+            if addresses:
                 device_info: Dict[str, str | int] = {
                     "name": name.replace("._elg._tcp.local.", ""),
-                    "ip": ".".join(map(str, info.addresses[0])),
+                    "ip": ".".join(map(str, addresses[0])),
                     "port": info.port,
                 }
                 # Request MAC address fetch from main thread
@@ -69,13 +74,9 @@ class KeyLightDiscovery(QObject):
                 async with session.get(url) as response:
                     if response.status == 200:
                         data = await response.json()
-                        mac = (
-                            data.get("macAddress")
-                            or data.get("mac")
-                            or data.get("serialNumber")
-                        )
+                        mac = device_id(data)
                         if mac:
-                            return mac.upper().replace(":", "").replace("-", "")
+                            return mac
         except Exception:
             pass
 
